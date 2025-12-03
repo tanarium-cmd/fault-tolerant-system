@@ -1,0 +1,44 @@
+---
+# Общие задачи для всех хостов
+
+- name: 🔄 Обновление apt кэша
+  apt:
+    update_cache: yes
+    cache_valid_time: 3600
+  when: ansible_os_family == "Debian"
+  tags: always
+
+- name: 📦 Установка базовых утилит
+  apt:
+    name:
+      - curl
+      - wget
+      - net-tools
+      - iputils-ping
+      - vim
+      - htop
+      - git
+      - unzip
+    state: present
+  when: ansible_os_family == "Debian"
+  tags: packages
+
+- name: 📁 Создание системных директорий
+  file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  loop:
+    - /var/log/ansible
+    - /etc/ssl/certs
+  tags: directories
+
+- name: 🕐 Настройка времени
+  shell: |
+    timedatectl set-timezone UTC
+    apt-get install -y chrony
+    systemctl restart chrony
+  when: ansible_os_family == "Debian"
+  tags: time

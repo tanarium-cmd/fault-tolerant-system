@@ -1,0 +1,182 @@
+---
+# Playbook: Установка и настройка бэкенд-серверов
+# Описание: Устанавливает Flask приложения на backend1 и backend2
+# Цель: Создать два бэкенд-сервера с уникальным контентом
+# Требования: Python должен быть доступен
+
+- name: 🖥️ УСТАНОВКА И НАСТРОЙКА БЭКЕНД СЕРВЕРОВ
+  hosts: backends
+  gather_facts: yes
+  become: yes
+  vars:
+    app_config:
+      port: 8080
+      workers: 2
+      timeout: 30
+      host: "0.0.0.0"
+
+  tasks:
+    - name: 📝 ОПРЕДЕЛЯЕМ БЭКЕНД
+      debug:
+        msg: "Устанавливаем {{ backend_name }} (ID: {{ backend_id }})"
+
+    - name: 🔄 ОБНОВЛЯЕМ APT КЭШ
+      apt:
+        update_cache: yes
+        cache_valid_time: 3600
+      when: ansible_pkg_mgr == "apt"
+
+    - name: 📦 УСТАНАВЛИВАЕМ PYTHON И ЗАВИСИМОСТИ
+      apt:
+        name:
+          - python3
+          - python3-pip
+          - python3-venv
+          - python3-dev
+          - build-essential
+          - curl
+        state: present
+        update_cache: yes
+      when: ansible_pkg_mgr == "apt"
+
+    - name: 📁 СОЗДАЕМ ДИРЕКТОРИЮ ПРИЛОЖЕНИЯ
+      file:
+        path: /app
+        state: directory
+        owner: "{{ app_user | default('www-data') }}"
+        group: "{{ app_group | default('www-data') }}"
+        mode: '0755'
+
+    - name: 📄 СОЗДАЕМ ФАЙЛ ТРЕБОВАНИЙ
+      copy:
+        dest: /app/requirements.txt
+        content: |
+          flask==2.3.3
+          gunicorn==21.2.0
+          prometheus-flask-exporter==0.22.4
+        owner: "{{ app_user | default('www-data') }}"
+        group: "{{ app_group | default('www-data') }}"
+        mode: '0644'
+
+    - name: 🔧 УСТАНАВЛИВАЕМ PYTHON ЗАВИСИМОСТИ
+      pip:
+        requirements: /app/requirements.txt
+        executable: pip3
+
+    - name: 📝 СОЗДАЕМ ПРИЛОЖЕНИЕ FLASK
+      template:
+        src: "{{ playbook_dir }}/../templates/backend-app.py.j2"
+        dest: /app/app.py
+        owner: "{{ app_user | default('www-data') }}"
+        group: "{{ app_group | default('www-data') }}"
+        mode: '0755'
+
+    - name: 🎨 СОЗДАЕМ СТАТИЧЕСКИЕ ФАЙЛЫ
+      copy:
+        dest: /app/health.html
+        content: |
+          <!DOCTYPE html>
+          <html>
+          <head>
+              <title>Health Check - {{ backend_name }}</title>
+              <style>
+                  body { font-family: Arial, sans-serif; margin: 40px; }
+                  .healthy { background-color: #d4edda; color: #155724; padding: 20px; border-radius: 5px; }
+              </style>
+          </head>
+          <body>
+              <div class="healthy">
+                  <h2>✅ {{ backend_name }} - HEALTHY</h2>
+                  <p>Backend ID: {{ backend_id }}</p>
+                  <p>Hostname: <span id="hostname"></span></p>
+                  <p>Time: <span id="timestamp"></span></p>
+              </div>
+              <script>
+                  document.getElementById('hostname').textContent = window.location.hostname;
+                  document.getElementById('timestamp').textContent = new Date().toISOString();
+              </script>
+          </body>
+          </html>
+        owner: "{{ app_user | default('www-data') }}"
+        group: "{{ app_group | default('www-data') }}"
+        mode: '0644'
+
+    - name: ⚙️ СОЗДАЕМ SYSTEMD СЕРВИС
+      template:
+        src: "{{ playbook_dir }}/../templates/backend-service.service.j2"
+        dest: /etc/systemd/system/backend.service
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: 🔄 ПЕРЕЗАГРУЗКАЕМ SYSTEMD
+      systemd:
+        daemon_reload: yes
+
+    - name: 🚀 ЗАПУСКАЕМ БЭКЕНД СЕРВИС
+      systemd:
+        name: backend
+        state: started
+        enabled: yes
+        daemon_reload: yes
+
+    - name: ⏱️ ЖДЕМ ЗАПУСКА ПРИЛОЖЕНИЯ
+      pause:
+        seconds: 3
+
+    - name: ✅ ПРОВЕРЯЕМ ДОСТУПНОСТЬ БЭКЕНДА
+      uri:
+        url: "http://{{ ansible_host }}:{{ app_config.port }}/health"
+        method: GET
+        status_code: 200
+        timeout: 30
+      register: backend_health
+      until: backend_health is succeeded
+      retries: 5
+      delay: 2
+
+    - name: ✅ ПРОВЕРЯЕМ ОСНОВНОЙ ЭНДПОИНТ
+      uri:
+        url: "http://{{ ansible_host }}:{{ app_config.port }}/"
+        method: GET
+        status_code: 200
+        timeout: 10
+      register: backend_main
+
+    - name: ✅ ПРОВЕРЯЕМ МЕТРИКИ PROMETHEUS
+      uri:
+        url: "http://{{ ansible_host }}:{{ app_config.port }}/metrics"
+        method: GET
+        status_code: 200
+        timeout: 10
+      register: backend_metrics
+
+    - name: 📋 ОТЧЕТ О УСТАНОВКЕ БЭКЕНДА
+      debug:
+        msg: |
+          ✅ {{ backend_name }} успешно установлен!
+          
+          Конфигурация:
+          - Backend ID: {{ backend_id }}
+          - Порт: {{ app_config.port }}
+          - Host: {{ app_config.host }}
+          - Workers: {{ app_config.workers }}
+          
+          Эндпоинты:
+          - Основной: http://{{ ansible_host }}:{{ app_config.port }}/
+          - Health: http://{{ ansible_host }}:{{ app_config.port }}/health
+          - Метрики: http://{{ ansible_host }}:{{ app_config.port }}/metrics
+          - API Info: http://{{ ansible_host }}:{{ app_config.port }}/api/info
+          
+          Проверки:
+          - Health check: {% if backend_health.status == 200 %}✅{% else %}❌{% endif %}
+          - Основной эндпоинт: {% if backend_main.status == 200 %}✅{% else %}❌{% endif %}
+          - Метрики Prometheus: {% if backend_metrics.status == 200 %}✅{% else %}❌{% endif %}
+          
+          Содержимое:
+          - Главная страница возвращает: "{{ backend_name }}"
+          - Цветовая схема: {{ backend_color_primary }} → {{ backend_color_secondary }}
+          
+          Тестирование:
+          curl http://{{ ansible_host }}:{{ app_config.port }}/
+          curl http://{{ ansible_host }}:{{ app_config.port }}/health

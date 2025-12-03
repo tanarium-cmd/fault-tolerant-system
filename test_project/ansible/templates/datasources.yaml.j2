@@ -1,0 +1,13 @@
+apiVersion: 1
+
+datasources:
+  - name: {{ datasource_name | default('VictoriaMetrics') }}
+    type: prometheus
+    access: proxy
+    url: http://{{ victoriametrics_host | default('172.20.0.40') }}:{{ victoriametrics_port | default(8428) }}
+    isDefault: true
+    editable: true
+    jsonData:
+      timeInterval: 15s
+      queryTimeout: 60s
+      httpMethod: POST

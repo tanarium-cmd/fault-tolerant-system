@@ -1,0 +1,132 @@
+---
+# Playbook: Установка и настройка балансировщиков нагрузки
+# Описание: Устанавливает и настраивает Nginx для балансировки HTTP трафика
+# Цель: Создать два балансировщика (lb1, lb2) без HA
+# Требования: Бэкенды должны быть уже установлены
+
+- name: ⚖️ УСТАНОВКА И НАСТРОЙКА БАЛАНСИРОВЩИКОВ НАГРУЗКИ
+  hosts: load_balancers
+  gather_facts: yes
+  become: yes
+  vars:
+    nginx_config:
+      worker_processes: "auto"
+      worker_connections: 1024
+      keepalive_timeout: 65
+      client_max_body_size: "10M"
+      metrics_port: 8080
+
+  tasks:
+    - name: 📝 ОПРЕДЕЛЯЕМ РОЛЬ БАЛАНСИРОВЩИКА
+      debug:
+        msg: "Начинаем установку балансировщика {{ inventory_hostname }} ({{ node_role }})"
+
+    - name: 🔄 ОБНОВЛЯЕМ APT КЭШ
+      apt:
+        update_cache: yes
+        cache_valid_time: 3600
+      when: ansible_pkg_mgr == "apt"
+
+    - name: 📦 УСТАНАВЛИВАЕМ NGINX И ЗАВИСИМОСТИ
+      apt:
+        name:
+          - nginx
+          - nginx-extras
+          - curl
+          - net-tools
+          - iputils-ping
+        state: present
+        update_cache: yes
+      register: nginx_install
+      retries: 3
+      delay: 5
+      until: nginx_install is succeeded
+
+    - name: 📁 СОЗДАЕМ ДИРЕКТОРИИ ДЛЯ ЛОГОВ
+      file:
+        path: "{{ item }}"
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+      loop:
+        - /var/log/nginx
+        - /etc/nginx/conf.d
+
+    - name: ⚙️ КОПИРУЕМ КОНФИГУРАЦИЮ NGINX
+      template:
+        src: "{{ playbook_dir }}/../templates/nginx-lb.conf.j2"
+        dest: /etc/nginx/nginx.conf
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: 📝 СОЗДАЕМ СКРИПТ ПРОВЕРКИ БЭКЕНДОВ
+      template:
+        src: "{{ playbook_dir }}/../templates/check_backend_simple.sh.j2"
+        dest: /usr/local/bin/check_backend.sh
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: ✅ ПРОВЕРЯЕМ СИНТАКСИС NGINX КОНФИГУРАЦИИ
+      command: nginx -t
+      register: nginx_test
+      changed_when: false
+      failed_when: nginx_test.rc != 0
+
+    - name: 🚀 ЗАПУСКАЕМ NGINX
+      systemd:
+        name: nginx
+        state: started
+        enabled: yes
+        daemon_reload: yes
+
+    - name: ⏱️ ЖДЕМ ЗАПУСКА NGINX
+      pause:
+        seconds: 3
+
+    - name: ✅ ПРОВЕРЯЕМ ДОСТУПНОСТЬ БАЛАНСИРОВЩИКА
+      uri:
+        url: "http://{{ ansible_host }}:80/lb-health"
+        method: GET
+        status_code: 200
+        timeout: 10
+      register: lb_health
+
+    - name: ✅ ПРОВЕРЯЕМ МЕТРИКИ NGINX
+      uri:
+        url: "http://{{ ansible_host }}:{{ nginx_config.metrics_port }}/nginx_status"
+        method: GET
+        status_code: 200
+        timeout: 5
+      register: nginx_metrics
+
+    - name: 🔍 ПРОВЕРЯЕМ БАЛАНСИРОВКУ НА БЭКЕНДЫ
+      shell: |
+        for i in {1..5}; do
+          curl -s http://localhost/ | grep -E "Бэкенд [12]"
+        done
+      register: balance_test
+      changed_when: false
+
+    - name: 📋 ОТЧЕТ О УСТАНОВКЕ БАЛАНСИРОВЩИКА
+      debug:
+        msg: |
+          ✅ Балансировщик {{ inventory_hostname }} успешно установлен!
+          
+          Конфигурация:
+          - IP адрес: {{ ansible_host }}
+          - HTTP порт: 80
+          - Метрики порт: {{ nginx_config.metrics_port }}
+          - Бэкенд 1: {{ backend1_address }}
+          - Бэкенд 2: {{ backend2_address }}
+          
+          Проверки:
+          - Nginx статус: {% if nginx_metrics.status == 200 %}✅{% else %}❌{% endif %}
+          - Health check: {% if lb_health.status == 200 %}✅{% else %}❌{% endif %}
+          - Балансировка: {% if balance_test.stdout_lines %}✅{% else %}❌{% endif %}
+          
+          Тестирование:
+          curl http://{{ ansible_host }}/
+          curl http://{{ ansible_host }}:{{ nginx_config.metrics_port }}/nginx_status

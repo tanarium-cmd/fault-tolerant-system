@@ -1,0 +1,274 @@
+version: '3.8'
+
+# ==================== ТОМА ====================
+volumes:
+  grafana-data:                 # Данные Grafana (дашборды, пользователи)
+  victoriametrics-data:         # Данные VictoriaMetrics (метрики)
+  lb1-logs:                     # Логи балансировщика 1
+  lb2-logs:                     # Логи балансировщика 2
+  backend1-data:                # Данные бэкенда 1 (опционально)
+  backend2-data:                # Данные бэкенда 2 (опционально)
+  ansible-ssh-keys:             # SSH ключи для Ansible
+
+# ==================== СЕТЬ ====================
+networks:
+  app-network:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.20.0.0/24
+          gateway: 172.20.0.1
+
+# ==================== СЕРВИСЫ ====================
+
+services:
+  # =========== БАЛАНСИРОВЩИК 1 (ОСНОВНОЙ) ===========
+  lb1:
+    build: ./lb1
+    container_name: lb1
+    hostname: lb1
+    networks:
+      app-network:
+        ipv4_address: 172.20.0.10
+    
+    # Специальные права для работы с сетью (нужны для Keepalived)
+    cap_add:
+      - NET_ADMIN        # Управление сетью
+      - NET_BROADCAST    # Широковещательные пакеты
+      - NET_RAW          # RAW сокеты для VRRP
+    
+    ports:
+      - "80:80"          # HTTP для балансировки
+      - "8080:8080"      # Метрики и health checks
+    
+    environment:
+      - NODE_ID=1                # Уникальный ID ноды
+      - NODE_PRIORITY=100        # Приоритет Keepalived (выше = главнее)
+      - VIP_ADDRESS=172.20.0.100 # Виртуальный IP адрес
+      - BACKEND1=172.20.0.20:8080 # Адрес бэкенда 1
+      - BACKEND2=172.20.0.21:8080 # Адрес бэкенда 2
+    
+    volumes:
+      - ./lb1/files/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./lb1/files/keepalived.conf:/etc/keepalived/keepalived.conf:ro
+      - ./lb1/files/check_backend.sh:/usr/local/bin/check_backend.sh:ro
+      - ./lb1/files/notify.sh:/etc/keepalived/notify.sh:ro
+      - ./lb1/files/entrypoint.sh:/entrypoint.sh:ro
+      - lb1-logs:/var/log
+    
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    
+    restart: unless-stopped
+    depends_on:
+      backend1:
+        condition: service_healthy
+      backend2:
+        condition: service_healthy
+
+  # =========== БАЛАНСИРОВЩИК 2 (РЕЗЕРВНЫЙ) ===========
+  lb2:
+    build: ./lb2                    # Используем ту же сборку что и для lb1
+    container_name: lb2
+    hostname: lb2
+    networks:
+      app-network:
+        ipv4_address: 172.20.0.11
+    
+    cap_add:
+      - NET_ADMIN
+      - NET_BROADCAST
+      - NET_RAW
+    
+    ports:
+      - "81:80"          # Альтернативный порт для прямого доступа к lb2
+      - "8081:8080"      # Альтернативный порт для метрик lb2
+    
+    environment:
+      - NODE_ID=2
+      - NODE_PRIORITY=90           # Меньший приоритет - будет резервным
+      - VIP_ADDRESS=172.20.0.100
+      - BACKEND1=172.20.0.20:8080
+      - BACKEND2=172.20.0.21:8080
+    
+    volumes:
+      - ./lb2/files/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./lb2/files/keepalived.conf:/etc/keepalived/keepalived.conf:ro
+      - ./lb2/files/check_backend.sh:/usr/local/bin/check_backend.sh:ro
+      - ./lb2/files/notify.sh:/etc/keepalived/notify.sh:ro
+      - ./lb2/files/entrypoint.sh:/entrypoint.sh:ro
+      - lb2-logs:/var/log
+    
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    
+    restart: unless-stopped
+    depends_on:
+      backend1:
+        condition: service_healthy
+      backend2:
+        condition: service_healthy
+
+  # =========== БЭКЕНД 1 ===========
+  backend1:
+    build: ./backend1
+    container_name: backend1
+    hostname: backend1
+    networks:
+      app-network:
+        ipv4_address: 172.20.0.20
+    
+    ports:
+      - "8081:8080"      # Прямой доступ к бэкенду 1 для тестирования
+    
+    environment:
+      - BACKEND_NAME="Бэкенд 1"
+      - BACKEND_TITLE="Backend 1"
+      - BACKEND_ID=1
+      - BACKEND_COLOR_PRIMARY="#667eea"
+      - BACKEND_COLOR_SECONDARY="#764ba2"
+      - BACKEND_EMOJI="🚀"
+    
+    volumes:
+      - ./backend1/app.py:/app/app.py:ro
+      - ./backend1/requirements.txt:/app/requirements.txt:ro
+      - ./backend1/health.html:/app/health.html:ro
+      - backend1-data:/app/data
+    
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    
+    restart: unless-stopped
+
+  # =========== БЭКЕНД 2 ===========
+  backend2:
+    build: ./backend2
+    container_name: backend2
+    hostname: backend2
+    networks:
+      app-network:
+        ipv4_address: 172.20.0.21
+    
+    ports:
+      - "8082:8080"      # Прямой доступ к бэкенду 2 для тестирования
+    
+    environment:
+      - BACKEND_NAME="Бэкенд 2"
+      - BACKEND_TITLE="Backend 2"
+      - BACKEND_ID=2
+      - BACKEND_COLOR_PRIMARY="#f093fb"
+      - BACKEND_COLOR_SECONDARY="#f5576c"
+      - BACKEND_EMOJI="⚡"
+    
+    volumes:
+      - ./backend2/app.py:/app/app.py:ro
+      - ./backend2/requirements.txt:/app/requirements.txt:ro
+      - ./backend2/health.html:/app/health.html:ro
+      - backend2-data:/app/data
+    
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    
+    restart: unless-stopped
+
+  # =========== VICTORIAMETRICS ===========
+  victoriametrics:
+    image: victoriametrics/victoria-metrics:latest
+    container_name: victoriametrics
+    hostname: victoriametrics
+    networks:
+      app-network:
+        ipv4_address: 172.20.0.40
+    
+    volumes:
+      - victoriametrics-data:/victoria-metrics-data
+    
+    # Параметры запуска VictoriaMetrics
+    command:
+      - -storageDataPath=/victoria-metrics-data
+      - -retentionPeriod=1                # Хранить данные 1 месяц
+      - -search.maxUniqueTimeseries=100000 # Максимум 100k уникальных временных рядов
+      - -selfScrapeInstance=0.0.0.0:8428  # Самомониторинг
+    
+    ports:
+      - "8428:8428"      # HTTP порт для VictoriaMetrics
+    
+    restart: unless-stopped
+
+  # =========== GRAFANA ===========
+  grafana:
+    image: grafana/grafana:latest
+    container_name: grafana
+    hostname: grafana
+    networks:
+      app-network:
+        ipv4_address: 172.20.0.41
+    
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=admin          # Пароль администратора
+      - GF_INSTALL_PLUGINS=grafana-piechart-panel # Дополнительные плагины
+      - GF_FEATURE_TOGGLES_ENABLE=publicDashboards
+      - GF_USERS_ALLOW_SIGN_UP=false              # Запретить регистрацию новых пользователей
+      - GF_AUTH_ANONYMOUS_ENABLED=false           # Запретить анонимный доступ
+    
+    volumes:
+      - grafana-data:/var/lib/grafana             # Данные Grafana
+      - ./monitoring/grafana-provisioning:/etc/grafana/provisioning:ro  # Автонастройка
+      - ./monitoring/dashboards:/etc/grafana/dashboards:ro              # Дашборды
+    
+    ports:
+      - "3000:3000"      # Web интерфейс Grafana
+    
+    depends_on:
+      - victoriametrics
+    
+    restart: unless-stopped
+
+  # =========== ANSIBLE ===========
+  ansible:
+    build: ./ansible
+    container_name: ansible
+    hostname: ansible
+    networks:
+      app-network:
+        ipv4_address: 172.20.0.30
+    
+    volumes:
+      - ./ansible/playbooks:/home/ansible/ansible/playbooks:ro
+      - ./ansible/inventory:/home/ansible/ansible/inventory:ro
+      - ./ansible/roles:/home/ansible/ansible/roles:ro
+      - ./ansible/scripts:/home/ansible/ansible/scripts:ro
+      - ./ansible/templates:/home/ansible/ansible/templates:ro
+      - ./ansible/files:/home/ansible/ansible/files:ro
+      - ansible-ssh-keys:/home/ansible/.ssh
+    
+    # Оставляем контейнер запущенным для работы
+    tty: true
+    stdin_open: true
+    
+    # Запускаем после всех основных сервисов
+    depends_on:
+      - lb1
+      - lb2
+      - backend1
+      - backend2
+      - victoriametrics
+      - grafana
+    
+    restart: unless-stopped
+
+# ==================== КОНЕЦ КОНФИГУРАЦИИ ====================

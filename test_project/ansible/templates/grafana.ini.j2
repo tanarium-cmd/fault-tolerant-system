@@ -1,0 +1,27 @@
+[server]
+protocol = http
+http_port = {{ grafana_port | default(3000) }}
+domain = localhost
+root_url = %(protocol)s://%(domain)s:%(http_port)s/
+
+[security]
+admin_user = {{ grafana_admin_user | default('admin') }}
+admin_password = {{ grafana_admin_password | default('admin') }}
+secret_key = {{ grafana_secret_key | default('SW2YcwTIb9zpOOhoPsMm') }}
+
+[database]
+type = sqlite3
+path = grafana.db
+
+[session]
+provider = file
+
+[analytics]
+reporting_enabled = false
+check_for_updates = false
+
+[paths]
+data = /var/lib/grafana
+logs = /var/log/grafana
+plugins = /var/lib/grafana/plugins
+provisioning = /etc/grafana/provisioning

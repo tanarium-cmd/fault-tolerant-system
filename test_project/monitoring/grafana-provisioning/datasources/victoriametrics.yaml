@@ -1,0 +1,84 @@
+# Конфигурация источника данных Grafana для VictoriaMetrics
+# Автоматически загружается при старке Grafana
+
+apiVersion: 1
+
+# Удаление существующих источников данных
+deleteDatasources:
+  - name: VictoriaMetrics
+    orgId: 1
+
+# Создание новых источников данных
+datasources:
+  - name: VictoriaMetrics
+    type: prometheus
+    access: proxy
+    url: http://victoriametrics:8428
+    isDefault: true
+    editable: true
+    uid: victoriametrics
+    
+    # Основные настройки
+    jsonData:
+      # Интервал запросов
+      timeInterval: 15s
+      
+      # Таймаут запросов
+      queryTimeout: 60s
+      
+      # Метод HTTP запросов
+      httpMethod: POST
+      
+      # Включение запросов управляющих выражений
+      manageAlerts: true
+      
+      # Кэширование запросов
+      cacheLevel: "High"
+      
+      # Версия Prometheus
+      prometheusVersion: "2.37.0"
+      
+      # Режим отладки (для разработки)
+      disableMetricsLookup: false
+      
+      # Настройки для VictoriaMetrics
+      customQueryParameters: "extra_label=cluster=fault-tolerant"
+      
+    # Настройки безопасного доступа
+    secureJsonData:
+      # Если бы требовалась аутентификация
+      # httpHeaderValue1: "Bearer ${VICTORIAMETRICS_TOKEN}"
+      
+    # Версия (для отслеживания изменений)
+    version: 1
+    
+    # Описание источника данных
+    description: "Основной источник метрик от VictoriaMetrics для мониторинга отказоустойчивой системы"
+    
+    # Организация (по умолчанию 1)
+    orgId: 1
+    
+    # Метки для организации
+    labels:
+      - monitoring
+      - victoriametrics
+      - prometheus
+      
+    # Параметры для чтения/записи (readOnly: false = разрешено редактирование через UI)
+    readOnly: false
+    
+    # Настройки Health Check
+    withCredentials: false
+    
+    # Базовая аутентификация (если потребуется)
+    basicAuth: false
+    # basicAuthUser: ""
+    # basicAuthPassword: ""
+    
+    # Метрики для отслеживания
+    metrics:
+      enabled: true
+      
+    # Логирование
+    logging: true
+    logLevel: "info"

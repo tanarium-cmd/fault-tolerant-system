@@ -1,0 +1,27 @@
+
+**Файл: monitoring/grafana-provisioning/dashboards/default.yaml**
+
+```yaml
+# Дополнительная конфигурация для дефолтных дашбордов
+apiVersion: 1
+
+providers:
+  # Провайдер для домашнего дашборда
+  - name: 'default'
+    orgId: 1
+    folder: ''
+    type: file
+    disableDeletion: false
+    editable: true
+    options:
+      path: /etc/grafana/dashboards/default
+      
+  # Провайдер для алертов
+  - name: 'alerts'
+    orgId: 1
+    folder: 'Alerts'
+    type: file
+    disableDeletion: false
+    editable: true
+    options:
+      path: /etc/grafana/dashboards/alerts

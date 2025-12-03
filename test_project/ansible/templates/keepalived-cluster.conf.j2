@@ -1,0 +1,45 @@
+# Конфигурация Keepalived для кластеризации
+# Сгенерировано Ansible для {{ inventory_hostname }}
+
+global_defs {
+    router_id L{{ node_id | default(1) }}
+    enable_script_security
+    script_user root
+}
+
+vrrp_script chk_backend {
+    script "/usr/local/bin/check_backend_keepalived.sh"
+    interval {{ keepalived_check_interval | default(2) }}
+    timeout {{ keepalived_timeout | default(5) }}
+    fall {{ keepalived_fall | default(3) }}
+    rise {{ keepalived_rise | default(2) }}
+    weight {{ keepalived_weight | default(-50) }}
+    user root
+}
+
+vrrp_instance VI_1 {
+    state {{ keepalived_state | default('BACKUP') }}
+    interface eth0
+    virtual_router_id {{ vrrp_router_id | default(51) }}
+    priority {{ node_priority | default(100) }}
+    advert_int {{ keepalived_advert_int | default(1) }}
+    
+    authentication {
+        auth_type PASS
+        auth_pass {{ vrrp_password | default('12345') }}
+    }
+    
+    virtual_ipaddress {
+        {{ vip_address | default('172.20.0.100') }}/24 dev eth0
+    }
+    
+    track_script {
+        chk_backend
+    }
+    
+    notify_master "/etc/keepalived/notify.sh master VI_1"
+    notify_backup "/etc/keepalived/notify.sh backup VI_1"
+    notify_fault "/etc/keepalived/notify.sh fault VI_1"
+    
+    nopreempt
+}

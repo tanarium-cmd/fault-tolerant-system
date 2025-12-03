@@ -1,0 +1,161 @@
+---
+# Playbook: Установка и настройка кластеризации балансировщиков
+# Описание: Устанавливает Keepalived для высокой доступности
+# Цель: Создать кластер из двух балансировщиков с одним VIP
+# Требования: Балансировщики должны быть уже установлены и настроены
+
+- name: 🏗️ УСТАНОВКА И НАСТРОЙКА КЛАСТЕРИЗАЦИИ БАЛАНСИРОВЩИКОВ
+  hosts: load_balancers
+  gather_facts: yes
+  become: yes
+  serial: 1  # Выполнять последовательно для избежания конфликтов
+  vars:
+    keepalived_config:
+      check_interval: 2
+      rise: 2
+      fall: 3
+      timeout: 5
+      weight: -50
+      advert_int: 1
+
+  tasks:
+    - name: 📝 ОПРЕДЕЛЯЕМ ПАРАМЕТРЫ НОДЫ
+      debug:
+        msg: "Настраиваем кластеризацию для {{ inventory_hostname }} (Приоритет: {{ node_priority }})"
+
+    - name: 📦 УСТАНАВЛИВАЕМ KEEPALIVED
+      apt:
+        name: keepalived
+        state: present
+        update_cache: yes
+      register: keepalived_install
+      retries: 3
+      delay: 5
+
+    - name: 📁 СОЗДАЕМ ДИРЕКТОРИИ KEEPALIVED
+      file:
+        path: "{{ item }}"
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+      loop:
+        - /etc/keepalived
+        - /var/log/keepalived
+        - /var/run/keepalived
+
+    - name: ⚙️ КОПИРУЕМ КОНФИГУРАЦИЮ KEEPALIVED
+      template:
+        src: "{{ playbook_dir }}/../templates/keepalived-cluster.conf.j2"
+        dest: /etc/keepalived/keepalived.conf
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: 📝 СОЗДАЕМ СКРИПТ ПРОВЕРКИ БЭКЕНДОВ ДЛЯ KEEPALIVED
+      template:
+        src: "{{ playbook_dir }}/../templates/check_backend_keepalived.sh.j2"
+        dest: /usr/local/bin/check_backend_keepalived.sh
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: 📝 СОЗДАЕМ СКРИПТ УВЕДОМЛЕНИЙ
+      template:
+        src: "{{ playbook_dir }}/../templates/notify.sh.j2"
+        dest: /etc/keepalived/notify.sh
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: 🔧 НАСТРАИВАЕМ СЕТЕВЫЕ ПРАВА ДЛЯ KEEPALIVED
+      shell: |
+        setcap cap_net_raw,cap_net_bind_service,cap_net_admin+ep /usr/sbin/keepalived
+      changed_when: false
+
+    - name: ✅ ПРОВЕРЯЕМ КОНФИГУРАЦИЮ KEEPALIVED
+      command: keepalived --check-config --config=/etc/keepalived/keepalived.conf
+      register: keepalived_test
+      changed_when: false
+      ignore_errors: yes
+
+    - name: 🚀 ЗАПУСКАЕМ KEEPALIVED
+      systemd:
+        name: keepalived
+        state: started
+        enabled: yes
+        daemon_reload: yes
+
+    - name: ⏱️ ЖДЕМ ЗАПУСКА KEEPALIVED
+      pause:
+        seconds: 5
+
+    - name: 🔍 ПРОВЕРЯЕМ СТАТУС KEEPALIVED
+      shell: |
+        systemctl status keepalived --no-pager
+        echo "===="
+        ip addr show eth0 | grep -E "(inet|172.20.0.100)" || true
+      register: keepalived_status
+      changed_when: false
+
+    - name: 🧪 ТЕСТИРУЕМ ПЕРЕКЛЮЧЕНИЕ VIP (ТОЛЬКО НА LB1)
+      block:
+        - name: 🛑 ОСТАНАВЛИВАЕМ KEEPALIVED НА LB1
+          systemd:
+            name: keepalived
+            state: stopped
+          when: inventory_hostname == "lb1"
+          delegate_to: "{{ inventory_hostname }}"
+          run_once: true
+
+        - name: ⏱️ ЖДЕМ ПЕРЕКЛЮЧЕНИЯ
+          pause:
+            seconds: 10
+
+        - name: 🔍 ПРОВЕРЯЕМ VIP НА LB2
+          shell: ip addr show eth0 | grep "172.20.0.100" || true
+          when: inventory_hostname == "lb2"
+          register: vip_on_lb2
+
+        - name: 🚀 ЗАПУСКАЕМ KEEPALIVED НА LB1 СНОВА
+          systemd:
+            name: keepalived
+            state: started
+          when: inventory_hostname == "lb1"
+          delegate_to: "{{ inventory_hostname }}"
+          run_once: true
+
+      when: inventory_hostname == "lb1" or inventory_hostname == "lb2"
+      tags:
+        - test
+
+    - name: 📋 ОТЧЕТ О КЛАСТЕРИЗАЦИИ
+      debug:
+        msg: |
+          🏗️  Кластеризация для {{ inventory_hostname }} настроена!
+          
+          Параметры:
+          - Приоритет: {{ node_priority }}
+          - Состояние: {{ keepalived_state }}
+          - Router ID: L{{ node_id }}
+          - VIP: {{ vip_address }}
+          
+          Статус:
+          - Keepalived: {% if 'Active: active' in keepalived_status.stdout %}✅ Запущен{% else %}❌ Остановлен{% endif %}
+          - VIP: {% if vip_address in keepalived_status.stdout %}✅ Назначен{% else %}❌ Отсутствует{% endif %}
+          
+          Логи:
+          - Keepalived: /var/log/keepalived-check.log
+          - Уведомления: /var/log/keepalived-notify.log
+          
+          Тестирование отказоустойчивости:
+          1. Проверьте где VIP: ip addr show eth0 | grep {{ vip_address }}
+          2. Остановите активный балансировщик: systemctl stop keepalived
+          3. Проверьте переключение (через 3-5 секунд)
+
+  handlers:
+    - name: restart keepalived
+      systemd:
+        name: keepalived
+        state: restarted
+        daemon_reload: yes

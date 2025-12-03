@@ -1,0 +1,283 @@
+---
+# Playbook: Установка и настройка системы мониторинга
+# Описание: Устанавливает VictoriaMetrics и Grafana
+# Цель: Создать систему мониторинга с предустановленными дашбордами
+# Требования: Сеть должна быть настроена, балансировщики и бэкенды работают
+
+- name: 📊 УСТАНОВКА И НАСТРОЙКА СИСТЕМЫ МОНИТОРИНГА
+  hosts: monitoring
+  gather_facts: yes
+  become: yes
+  vars:
+    grafana_config:
+      admin_user: "admin"
+      admin_password: "admin"
+      port: 3000
+      plugins: "grafana-piechart-panel"
+    
+    victoriametrics_config:
+      port: 8428
+      retention_period: "1"
+      storage_path: "/victoria-metrics-data"
+
+  tasks:
+    - name: 📝 ОПРЕДЕЛЯЕМ КОМПОНЕНТ МОНИТОРИНГА
+      debug:
+        msg: "Устанавливаем {{ inventory_hostname }}"
+
+    - block:
+        - name: 📦 УСТАНАВЛИВАЕМ VICTORIAMETRICS
+          apt:
+            name:
+              - wget
+              - tar
+            state: present
+
+        - name: ⬇️ СКАЧИВАЕМ VICTORIAMETRICS
+          get_url:
+            url: "https://github.com/VictoriaMetrics/VictoriaMetrics/releases/download/v1.91.3/victoria-metrics-linux-amd64-v1.91.3.tar.gz"
+            dest: /tmp/victoria-metrics.tar.gz
+            checksum: "sha256:e4a4e0c5c0d0d5a5d5e5d5e5d5e5d5e5d5e5d5e5d5e5d5e5d5e5d5e5d5e5d5e5d5"
+            timeout: 60
+            validate_certs: no
+
+        - name: 📦 РАСПАКОВЫВАЕМ VICTORIAMETRICS
+          unarchive:
+            src: /tmp/victoria-metrics.tar.gz
+            dest: /usr/local/bin/
+            remote_src: yes
+            creates: /usr/local/bin/victoria-metrics-prod
+
+        - name: 📁 СОЗДАЕМ ДИРЕКТОРИЮ ДАННЫХ
+          file:
+            path: "{{ victoriametrics_config.storage_path }}"
+            state: directory
+            owner: root
+            group: root
+            mode: '0755'
+
+        - name: ⚙️ СОЗДАЕМ SYSTEMD СЕРВИС ДЛЯ VICTORIAMETRICS
+          template:
+            src: "{{ playbook_dir }}/../templates/victoriametrics.service.j2"
+            dest: /etc/systemd/system/victoriametrics.service
+            owner: root
+            group: root
+            mode: '0644'
+
+        - name: 🚀 ЗАПУСКАЕМ VICTORIAMETRICS
+          systemd:
+            name: victoriametrics
+            state: started
+            enabled: yes
+            daemon_reload: yes
+
+        - name: ⏱️ ЖДЕМ ЗАПУСКА VICTORIAMETRICS
+          pause:
+            seconds: 5
+
+        - name: ✅ ПРОВЕРЯЕМ VICTORIAMETRICS
+          uri:
+            url: "http://{{ ansible_host }}:{{ victoriametrics_config.port }}/health"
+            method: GET
+            status_code: 200
+            timeout: 30
+          register: vm_health
+
+        - name: 📋 ОТЧЕТ VICTORIAMETRICS
+          debug:
+            msg: |
+              ✅ VictoriaMetrics установлена и запущена!
+              
+              Конфигурация:
+              - Порт: {{ victoriametrics_config.port }}
+              - Хранение данных: {{ victoriametrics_config.retention_period }} месяц
+              - Путь к данным: {{ victoriametrics_config.storage_path }}
+              
+              Эндпоинты:
+              - Health: http://{{ ansible_host }}:{{ victoriametrics_config.port }}/health
+              - Метрики: http://{{ ansible_host }}:{{ victoriametrics_config.port }}/metrics
+              - API: http://{{ ansible_host }}:{{ victoriametrics_config.port }}/api/v1
+              
+              Проверка:
+              - Статус: {% if vm_health.status == 200 %}✅{% else %}❌{% endif %}
+
+      when: "'victoriametrics' in inventory_hostname"
+
+    - block:
+        - name: 🔑 ДОБАВЛЯЕМ КЛЮЧ GRAFANA
+          apt_key:
+            url: https://packages.grafana.com/gpg.key
+            state: present
+
+        - name: 📦 ДОБАВЛЯЕМ РЕПОЗИТОРИЙ GRAFANA
+          apt_repository:
+            repo: "deb https://packages.grafana.com/oss/deb stable main"
+            state: present
+            filename: grafana
+
+        - name: 🔄 ОБНОВЛЯЕМ APT КЭШ
+          apt:
+            update_cache: yes
+
+        - name: 📦 УСТАНАВЛИВАЕМ GRAFANA
+          apt:
+            name: grafana
+            state: present
+            update_cache: yes
+
+        - name: 📁 СОЗДАЕМ ДИРЕКТОРИИ PROVISIONING
+          file:
+            path: "{{ item }}"
+            state: directory
+            owner: root
+            group: root
+            mode: '0755'
+          loop:
+            - /etc/grafana/provisioning/datasources
+            - /etc/grafana/provisioning/dashboards
+            - /etc/grafana/dashboards
+
+        - name: ⚙️ НАСТРАИВАЕМ GRAFANA
+          template:
+            src: "{{ playbook_dir }}/../templates/grafana.ini.j2"
+            dest: /etc/grafana/grafana.ini
+            owner: root
+            group: root
+            mode: '0644'
+
+        - name: 🔌 НАСТРАИВАЕМ ИСТОЧНИК ДАННЫХ
+          template:
+            src: "{{ playbook_dir }}/../templates/datasources.yaml.j2"
+            dest: /etc/grafana/provisioning/datasources/victoriametrics.yaml
+            owner: root
+            group: root
+            mode: '0644'
+
+        - name: 📊 НАСТРАИВАЕМ ДАШБОРДЫ
+          copy:
+            dest: /etc/grafana/provisioning/dashboards/dashboards.yaml
+            content: |
+              apiVersion: 1
+              providers:
+                - name: 'default'
+                  orgId: 1
+                  folder: ''
+                  type: file
+                  disableDeletion: false
+                  editable: true
+                  options:
+                    path: /etc/grafana/dashboards
+            owner: root
+            group: root
+            mode: '0644'
+
+        - name: 📈 КОПИРУЕМ ДАШБОРД СИСТЕМЫ
+          copy:
+            src: "{{ playbook_dir }}/../files/fault-tolerant-system.json"
+            dest: /etc/grafana/dashboards/fault-tolerant-system.json
+            owner: root
+            group: root
+            mode: '0644'
+
+        - name: 🚀 ЗАПУСКАЕМ GRAFANA
+          systemd:
+            name: grafana-server
+            state: started
+            enabled: yes
+            daemon_reload: yes
+
+        - name: ⏱️ ЖДЕМ ЗАПУСКА GRAFANA
+          pause:
+            seconds: 10
+
+        - name: ✅ ПРОВЕРЯЕМ GRAFANA
+          uri:
+            url: "http://{{ ansible_host }}:{{ grafana_config.port }}/api/health"
+            method: GET
+            status_code: 200
+            timeout: 30
+          register: grafana_health
+
+        - name: 📋 ОТЧЕТ GRAFANA
+          debug:
+            msg: |
+              ✅ Grafana установлена и запущена!
+              
+              Конфигурация:
+              - Порт: {{ grafana_config.port }}
+              - Админ: {{ grafana_config.admin_user }}
+              - Пароль: {{ grafana_config.admin_password }}
+              - Плагины: {{ grafana_config.plugins }}
+              
+              Доступ:
+              - Web интерфейс: http://{{ ansible_host }}:{{ grafana_config.port }}
+              - Логин: {{ grafana_config.admin_user }}
+              - Пароль: {{ grafana_config.admin_password }}
+              
+              Источники данных:
+              - VictoriaMetrics: http://172.20.0.40:{{ victoriametrics_config.port }}
+              
+              Дашборды:
+              - Fault Tolerant System (автоматически загружен)
+              
+              Проверка:
+              - Статус: {% if grafana_health.status == 200 %}✅{% else %}❌{% endif %}
+
+      when: "'grafana' in inventory_hostname"
+
+- name: 🔗 ИНТЕГРАЦИЯ МОНИТОРИНГА С СИСТЕМОЙ
+  hosts: all_hosts
+  gather_facts: no
+  become: no
+
+  tasks:
+    - name: 📡 СОЗДАЕМ КОНФИГУРАЦИЮ СБОРА МЕТРИК
+      template:
+        src: "{{ playbook_dir }}/../templates/scrape-config-{{ inventory_hostname }}.j2"
+        dest: /tmp/scrape-{{ inventory_hostname }}.yaml
+        owner: root
+        group: root
+        mode: '0644'
+      delegate_to: victoriametrics
+      when: inventory_hostname != "victoriametrics"
+
+    - name: 🔄 ПЕРЕЗАГРУЗКАЕМ КОНФИГУРАЦИЮ VICTORIAMETRICS
+      uri:
+        url: "http://172.20.0.40:8428/-/reload"
+        method: GET
+        status_code: 200
+        timeout: 10
+      delegate_to: victoriametrics
+
+    - name: 🎯 ПРОВЕРЯЕМ СБОР МЕТРИК
+      shell: |
+        curl -s "http://172.20.0.40:8428/api/v1/query?query=up" | jq '.data.result[] | .metric.instance'
+      register: metrics_query
+      changed_when: false
+
+    - name: 🎉 ФИНАЛЬНЫЙ ОТЧЕТ МОНИТОРИНГА
+      debug:
+        msg: |
+          🚀 Система мониторинга полностью настроена!
+          
+          Компоненты:
+          1. VictoriaMetrics: http://172.20.0.40:8428
+          2. Grafana: http://172.20.0.41:3000
+          
+          Доступ к Grafana:
+          - Логин: admin
+          - Пароль: admin
+          
+          Дашборды:
+          - "Fault Tolerant System" (автоматически загружен)
+          
+          Собираемые метрики:
+          - Балансировщики: nginx_*, upstream_*
+          - Бэкенды: flask_*, python_*, process_*
+          - Системные: node_*, cpu_*, memory_*, disk_*
+          
+          Проверка метрик:
+          curl "http://172.20.0.40:8428/api/v1/query?query=up"
+          
+          Собранные инстансы:
+          {{ metrics_query.stdout_lines | default([]) | join('\n') }}

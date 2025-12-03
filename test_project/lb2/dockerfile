@@ -1,0 +1,61 @@
+# Dockerfile для создания образа балансировщика
+# Используем Debian как базовый образ для стабильности
+
+FROM debian:bullseye-slim
+
+# Метаданные
+LABEL maintainer="Load Balancer Team"
+LABEL description="High Availability Load Balancer with Nginx and Keepalived"
+LABEL version="1.0"
+
+# Устанавливаем переменные окружения
+ENV DEBIAN_FRONTEND=noninteractive \
+    NGINX_VERSION=1.22.1 \
+    TZ=UTC
+
+# Устанавливаем системные пакеты
+RUN apt-get update && apt-get install -y \
+    wget \
+    gnupg \
+    lsb-release \
+    curl \
+    net-tools \
+    iputils-ping \
+    vim \
+    procps \
+    nginx-extras \
+    keepalived \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/*
+
+# Создаем необходимые директории
+RUN mkdir -p /etc/keepalived \
+    && mkdir -p /var/log/nginx \
+    && mkdir -p /var/run/keepalived \
+    && chown -R www-data:www-data /var/log/nginx
+
+# Копируем файлы конфигурации
+COPY files/nginx.conf /etc/nginx/nginx.conf
+COPY files/keepalived.conf /etc/keepalived/keepalived.conf
+COPY files/check_backend.sh /usr/local/bin/check_backend.sh
+COPY files/notify.sh /etc/keepalived/notify.sh
+COPY files/entrypoint.sh /entrypoint.sh
+
+# Делаем скрипты исполняемыми
+RUN chmod +x /usr/local/bin/check_backend.sh \
+    && chmod +x /etc/keepalived/notify.sh \
+    && chmod +x /entrypoint.sh
+
+# Открываем порты
+EXPOSE 80 443 8080
+
+# Переменные окружения по умолчанию
+ENV NODE_ID=1 \
+    NODE_PRIORITY=100 \
+    VIP_ADDRESS=172.20.0.100 \
+    BACKEND1=172.20.0.20:8080 \
+    BACKEND2=172.20.0.21:8080
+
+# Точка входа и команда по умолчанию
+ENTRYPOINT ["/entrypoint.sh"]
+CMD ["nginx", "-g", "daemon off;"]

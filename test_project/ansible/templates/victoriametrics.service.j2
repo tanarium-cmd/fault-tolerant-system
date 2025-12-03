@@ -1,0 +1,19 @@
+[Unit]
+Description=VictoriaMetrics - time-series database
+After=network.target
+Wants=network.target
+
+[Service]
+Type=simple
+User=root
+Group=root
+ExecStart=/usr/local/bin/victoria-metrics-prod \
+    -storageDataPath={{ storage_path | default('/victoria-metrics-data') }} \
+    -retentionPeriod={{ retention_period | default('1') }}
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

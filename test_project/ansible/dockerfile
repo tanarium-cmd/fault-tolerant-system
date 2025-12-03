@@ -1,0 +1,78 @@
+# Используем официальный образ с Ansible
+FROM debian:bullseye-slim
+
+# Метаданные
+LABEL maintainer="Ansible Automation Team"
+LABEL description="Ansible Container for Automated Deployment"
+LABEL version="1.0"
+
+# Устанавливаем переменные окружения
+ENV DEBIAN_FRONTEND=noninteractive \
+    ANSIBLE_HOST_KEY_CHECKING=False \
+    ANSIBLE_FORCE_COLOR=true \
+    PYTHONUNBUFFERED=1
+
+# Устанавливаем Ansible и необходимые пакеты
+RUN apt-get update && apt-get install -y \
+    ansible \
+    python3 \
+    python3-pip \
+    openssh-client \
+    curl \
+    git \
+    vim \
+    net-tools \
+    iputils-ping \
+    dnsutils \
+    jq \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/*
+
+# Устанавливаем дополнительные Python модули
+RUN pip3 install --no-cache-dir \
+    docker \
+    requests \
+    pyyaml \
+    jinja2
+
+# Создаем пользователя ansible
+RUN useradd -m -s /bin/bash ansible && \
+    echo "ansible:ansible" | chpasswd && \
+    mkdir -p /home/ansible/.ssh && \
+    chown -R ansible:ansible /home/ansible
+
+# Настраиваем SSH для пользователя ansible
+USER ansible
+RUN mkdir -p /home/ansible/.ssh && \
+    chmod 700 /home/ansible/.ssh && \
+    echo "Host *" >> /home/ansible/.ssh/config && \
+    echo "    StrictHostKeyChecking no" >> /home/ansible/.ssh/config && \
+    echo "    UserKnownHostsFile /dev/null" >> /home/ansible/.ssh/config && \
+    echo "    LogLevel ERROR" >> /home/ansible/.ssh/config
+
+# Создаем структуру каталогов Ansible
+WORKDIR /home/ansible
+RUN mkdir -p ansible/{playbooks,inventory,roles,scripts,files,templates,group_vars,host_vars}
+
+# Копируем файлы Ansible (сначала меняем владельца для корневой директории)
+USER root
+COPY --chown=ansible:ansible . /home/ansible/ansible/
+USER ansible
+
+# Устанавливаем рабочую директорию
+WORKDIR /home/ansible/ansible
+
+# Создаем ансибл конфиг
+RUN echo "[defaults]" > ansible.cfg && \
+    echo "inventory = inventory/hosts.ini" >> ansible.cfg && \
+    echo "host_key_checking = False" >> ansible.cfg && \
+    echo "retry_files_enabled = False" >> ansible.cfg && \
+    echo "stdout_callback = yaml" >> ansible.cfg && \
+    echo "deprecation_warnings = False" >> ansible.cfg && \
+    echo "" >> ansible.cfg && \
+    echo "[ssh_connection]" >> ansible.cfg && \
+    echo "ssh_args = -o ControlMaster=auto -o ControlPersist=60s -o ControlPath=/tmp/ansible-ssh-%h-%p-%r" >> ansible.cfg && \
+    echo "pipelining = True" >> ansible.cfg
+
+# Точка входа - запускаем bash
+CMD ["/bin/bash"]

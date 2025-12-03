@@ -1,0 +1,36 @@
+# Конфигурация автоматической загрузки дашбордов Grafana
+# Все дашборды из указанной директории будут автоматически загружены
+
+apiVersion: 1
+
+# Провайдеры дашбордов
+providers:
+  # Основной провайдер для дашбордов системы
+  - name: 'fault-tolerant-system'
+    orgId: 1
+    folder: 'Fault Tolerant System'  # Папка в Grafana
+    type: file
+    disableDeletion: false           # Разрешить удаление через UI
+    updateIntervalSeconds: 30        # Проверять изменения каждые 30 секунд
+    allowUiUpdates: true            # Разрешить редактирование через UI
+    editable: true                  # Дашборды можно редактировать
+    
+    # Настройки опций
+    options:
+      # Путь к дашбордам
+      path: /etc/grafana/dashboards
+      
+      # Паттерны файлов для загрузки
+      foldersFromFilesStructure: true
+      
+    # Версия провайдера
+    version: 1
+    
+    # Метки для организации
+    labels:
+      - auto-provisioned
+      - fault-tolerant
+      - monitoring
+      
+    # Описание
+    description: "Автоматически загружаемые дашборды для мониторинга отказоустойчивой системы"
